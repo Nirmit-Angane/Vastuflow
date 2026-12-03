@@ -1,4 +1,8 @@
 import { NextResponse } from "next/server";
+import { generateGroqJson, GroqApiError } from "@/lib/groq";
+
+const VALID_STATUSES = new Set(["best", "good", "bad", "worst"] as const);
+type VastuStatus = "best" | "good" | "bad" | "worst";
 
 export async function POST(req: Request) {
     try {
@@ -6,11 +10,6 @@ export async function POST(req: Request) {
 
         if (!itemName || !zone) {
             return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
-        }
-
-        const apiKey = process.env.GROQ_API_KEY;
-        if (!apiKey) {
-            return NextResponse.json({ error: "Groq API Key not configured" }, { status: 500 });
         }
 
         const prompt = `You are an expert in Vastu Shastra.
@@ -23,42 +22,31 @@ Please evaluate this placement based on Vastu principles and provide:
 
 Respond strictly in valid JSON format with exactly these three keys: "status", "reasoning", and "fix". Do not include Markdown blocks or any other text.`;
 
-        const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-            method: "POST",
-            headers: {
-                "Authorization": `Bearer ${apiKey}`,
-                "Content-Type": "application/json",
+        const { result } = await generateGroqJson({
+            systemPrompt: "You output strict JSON. No markdown backticks.",
+            userPrompt: prompt,
+            validate: (parsed) => {
+                const rawStatus = typeof parsed.status === "string" ? parsed.status.trim().toLowerCase() : "";
+                const reasoning = typeof parsed.reasoning === "string" ? parsed.reasoning.trim() : "";
+                const fix = typeof parsed.fix === "string" ? parsed.fix.trim() : "";
+
+                if (!VALID_STATUSES.has(rawStatus as VastuStatus) || !reasoning || !fix) {
+                    throw new Error("Response missing valid 'status', 'reasoning', or 'fix' fields");
+                }
+
+                return {
+                    status: rawStatus as VastuStatus,
+                    reasoning,
+                    fix,
+                };
             },
-            body: JSON.stringify({
-                model: "llama-3.3-70b-versatile",
-                messages: [
-                    { role: "system", content: "You output strict JSON. No markdown backticks." },
-                    { role: "user", content: prompt }
-                ],
-                temperature: 0.3,
-                max_tokens: 300,
-                response_format: { type: "json_object" }
-            }),
         });
 
-        if (!response.ok) {
-            const errText = await response.text();
-            throw new Error(`Groq API Error: ${response.status} ${errText}`);
-        }
-
-        const data = await response.json();
-        const content = data.choices[0]?.message?.content;
-
-        if (!content) {
-            throw new Error("Empty response from Groq");
-        }
-
-        const parsedContent = JSON.parse(content);
-        return NextResponse.json(parsedContent);
-
+        return NextResponse.json(result);
     } catch (error: unknown) {
+        const status = error instanceof GroqApiError ? error.status : 500;
         const err = error as Error;
         console.error("Evaluation API Error:", err);
-        return NextResponse.json({ error: err.message || "Failed to evaluate placement" }, { status: 500 });
+        return NextResponse.json({ error: err.message || "Failed to evaluate placement" }, { status });
     }
 }

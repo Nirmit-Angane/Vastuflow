@@ -134,6 +134,7 @@ export default function CanvasArea({ state, dispatch, onCanvasClick }: CanvasAre
     const [zoom, setZoom] = useState(1);
     const svgRef = useRef<SVGSVGElement>(null);
     const cropDragStart = useRef<{ x: number; y: number } | null>(null);
+    const evaluatingIdsRef = useRef<Set<string>>(new Set());
 
     const vbW = BASE_W / zoom;
     const vbH = BASE_H / zoom;
@@ -144,10 +145,12 @@ export default function CanvasArea({ state, dispatch, onCanvasClick }: CanvasAre
     useEffect(() => {
         const loadingCustomItems = state.placedItems.filter(item =>
             item.type === "Custom" &&
-            item.remedy?.loading === true
+            item.remedy?.loading === true &&
+            !evaluatingIdsRef.current.has(item.id)
         );
 
         loadingCustomItems.forEach(async (item) => {
+            evaluatingIdsRef.current.add(item.id);
             try {
                 const res = await fetch("/api/evaluate", {
                     method: "POST",
@@ -158,6 +161,9 @@ export default function CanvasArea({ state, dispatch, onCanvasClick }: CanvasAre
                     })
                 });
                 const data = await res.json();
+                if (!res.ok) {
+                    throw new Error(data.error || "Failed to evaluate custom item");
+                }
                 if (data.status) {
                     dispatch({
                         type: "UPDATE_ITEM_EVALUATION",
@@ -166,9 +172,19 @@ export default function CanvasArea({ state, dispatch, onCanvasClick }: CanvasAre
                         reasoning: data.reasoning,
                         fix: data.fix
                     });
+                } else {
+                    throw new Error("Invalid evaluation response");
                 }
             } catch (err) {
-                console.error("Failed to evaluate custom item:", err);
+                const error = err as Error;
+                console.error("Failed to evaluate custom item:", error);
+                dispatch({
+                    type: "FETCH_REMEDY_ERROR",
+                    id: item.id,
+                    error: error.message || "Failed to evaluate custom item"
+                });
+            } finally {
+                evaluatingIdsRef.current.delete(item.id);
             }
         });
     }, [state.placedItems, dispatch]);
